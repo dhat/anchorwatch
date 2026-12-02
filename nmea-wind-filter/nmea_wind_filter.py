@@ -116,11 +116,23 @@ class WindFilter:
         if dt < 2.5 * s["cad"]:
             s["cad"] = max(0.2, 0.9 * s["cad"] + 0.1 * dt)
         scale = min(max(dt / s["cad"], 1.0), 4.0)
+        # scale exists to normalize the jump budget across sentence types with
+        # different natural rhythms (MDA ~2 s vs ~1 s for the rest), not as
+        # license for a bigger one-shot change just because of a timing gap --
+        # a glitchy sentence arriving right after a dropout would otherwise
+        # sail through at up to 4x --jump with no rejection logged at all
+        # (seen for real: a post-storm dropout let a single spurious reading
+        # straight through as accepted truth, read as a 70+ kn gust in dead
+        # air). hard_jump caps it so a gap can widen the normal-change budget
+        # but never past the point real wind is known not to move.
+        limit = self.jump * scale
+        if self.hard_jump:
+            limit = min(limit, self.hard_jump)
         diff = raw - s["out"]
-        accept = abs(diff) <= self.jump * scale
+        accept = abs(diff) <= limit
         if not accept:
-            limit = self.hold_down if diff < 0 else self.hold_max
-            if now - s["t_acc"] > limit:
+            hold_limit = self.hold_down if diff < 0 else self.hold_max
+            if now - s["t_acc"] > hold_limit:
                 self.resyncs += 1
                 self.events.append(("resync", "%s re-sync at %.1f kn" % (key, raw)))
                 accept = True

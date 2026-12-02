@@ -12,6 +12,20 @@ Every connected client gets every sentence (a fan-out, like remserial).
     sudo systemctl enable --now nmea-wind-filter     # upgrade: sudo systemctl restart nmea-wind-filter
     journalctl -u nmea-wind-filter -f
 
+## What changed in v3 (after the Dec 2 false gusts)
+- anchorwatch's own main loop (nmea_gps_source.py) was still reading the raw
+  23000 port, not this filter's 23001 -- it was never actually in the loop
+  for the live alarm, only for the separate nmea_parser.py/SignalK side.
+  Fixed in anchorwatch itself (nmea_gps_source.py's default port).
+- Closed a gap in the jump filter itself: the per-sentence-type cadence
+  scaling (up to 4x --jump after a timing gap) could let a single glitchy
+  reading be accepted as truth outright, with no rejection even logged --
+  completely bypassing --hard-jump, which used to only apply after a
+  reading had already been rejected. A post-storm dropout did exactly this
+  on Dec 2, reading as a 70+ kn gust while true wind stayed near dead air.
+  --hard-jump is now an absolute ceiling on the scaled acceptance window
+  too, not just on whether a rejected reading gets ramped or held.
+
 ## What changed in v2 (after the Nov 16 alarms)
 - $WIMDA is now filtered. The Airmar repeats wind speed in that sentence and it
   was passing through unfiltered (66 kn at 20:15 on Nov 16). Only the wind fields
