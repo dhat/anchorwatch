@@ -29,8 +29,8 @@ MWV_NEAR_ZERO_WRAP = "$WIMWV,350.0,R,10.0,N,A*14"
 
 def _free_port():
     """A currently-unused local port, for tests that must NOT reach a real
-    server. NmeaGpsSource's default port (23000) is the real masthead feed
-    on the actual boat network -- in an environment with a route to it,
+    server. NmeaGpsSource's default port (23001) is the real masthead feed
+    (filtered) on the actual boat network -- in an environment with a route to it,
     connecting to the *default* host/port is a real network call, not a
     guaranteed no-op, now that auto-reconnect actively dials out whenever
     the socket is down. Any test exercising get_current()/_maybe_reconnect()

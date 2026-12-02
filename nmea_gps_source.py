@@ -1,15 +1,26 @@
-"""Masthead GPS position via the raw NMEA0183 stream on localhost:23000.
+"""Masthead GPS position via the NMEA0183 stream on localhost:23001.
 
 This is the masthead GPS unit (6-axis motion corrected, clear view of the
-sky) -- it feeds this NMEA stream and a SignalK server from the same
-underlying fix. This module parses the stream directly and produces
-gpsd.GpsResponse-shaped fixes, so it's a drop-in alternative to
-gpsd.get_current() in anchorwatchnew.py, meant to be tried first with the
-gpsd-connected in-boat puck as the fallback when this feed is stale/down.
-If the connection drops mid-session (or was never up at startup), it
-retries automatically -- see NmeaGpsSource's docstring -- so a transient
-outage during an unattended overnight anchor watch doesn't permanently
-strand the program on the less accurate puck.
+sky) -- it feeds raw NMEA on port 23000 and a SignalK server from the same
+underlying fix. Port 23001 is the `nmea-wind-filter` proxy's cleaned output
+(see nmea-wind-filter/README.md): byte-for-byte identical to 23000 except
+that wind sentences with an impossible speed jump (sensor glitches that
+read as 70+ knot "gusts" during near-dead air, mistaken for a real squall
+before this was found) are repaired before anything downstream -- including
+this module's get_wind() -- ever sees them. `nmea_parser.py` (a separate
+standalone script) already pointed at 23001; this module -- the one
+anchorwatchnew.py's main loop actually uses -- had been left on the raw
+23000 feed, silently bypassing the filter entirely for the live alarm.
+This module parses the stream directly and produces gpsd.GpsResponse-shaped
+fixes, so it's a drop-in alternative to gpsd.get_current() in
+anchorwatchnew.py, meant to be tried first with the gpsd-connected in-boat
+puck as the fallback when this feed is stale/down. If the connection drops
+mid-session (or was never up at startup), it retries automatically -- see
+NmeaGpsSource's docstring -- so a transient outage during an unattended
+overnight anchor watch doesn't permanently strand the program on the less
+accurate puck. If the filter proxy itself is down, that retry will just
+never succeed until it's back -- deliberately not falling back to the raw
+port 23000, since that would silently defeat the whole point of filtering.
 
 GGA, RMC, GSA and VTG sentences are used:
   GGA gives fix quality, lat/lon, satellite count, HDOP, altitude, time.
@@ -54,7 +65,7 @@ import pynmea2
 import gpsd
 
 DEFAULT_HOST = "localhost"
-DEFAULT_PORT = 23000
+DEFAULT_PORT = 23001  # nmea-wind-filter's cleaned output, not the raw 23000 feed
 
 # How long without a usable sentence before treating the feed as down.
 DEFAULT_STALE_AFTER = 5.0
