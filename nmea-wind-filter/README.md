@@ -24,7 +24,16 @@ Every connected client gets every sentence (a fan-out, like remserial).
   reading had already been rejected. A post-storm dropout did exactly this
   on Dec 2, reading as a 70+ kn gust while true wind stayed near dead air.
   --hard-jump is now an absolute ceiling on the scaled acceptance window
-  too, not just on whether a rejected reading gets ramped or held.
+  too, not just on whether a rejected reading gets ramped or held. Confirmed
+  against the real `journalctl -u nmea-wind-filter` log from that day: the
+  output visibly jumped tens of kn between log lines with no rejection
+  logged in between, which could only happen via this exact bypass.
+- A drop in reading is no longer filtered at all -- the Dec 2 log (and every
+  prior tuning run) only ever showed fake spikes going UP, never fake lulls,
+  and a real drop can legitimately happen fast with no safety downside to
+  letting it through immediately (a low reading can't trigger a false
+  high-wind alarm). Removed `--hold-down` along with it -- nothing holds a
+  drop anymore, so there's nothing for it to time out.
 
 ## What changed in v2 (after the Nov 16 alarms)
 - $WIMDA is now filtered. The Airmar repeats wind speed in that sentence and it
@@ -41,9 +50,11 @@ Every connected client gets every sentence (a fan-out, like remserial).
 
 ## Options
     --mode ramp|hold|drop   --jump 12   --ramp-step 3   --hard-jump 15
-    --hold-max 120   --hold-down 10   --bind 127.0.0.1   --port 23001   --src-port 23000
+    --hold-max 120   --bind 127.0.0.1   --port 23001   --src-port 23000
 `--mode hold` gives the v1 behaviour. Use --bind 0.0.0.0 if another machine
-reads the filtered port (and allow it in iptables).
+reads the filtered port (and allow it in iptables). All of the above only
+ever apply to a RISE in reading -- a drop always passes through immediately,
+unconditionally, with nothing to configure for it.
 
 ## Tested on
 Raw Airmar logs of the 13 Nov storm and the evening of 16 Nov (200,000+

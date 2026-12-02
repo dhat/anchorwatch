@@ -7,16 +7,21 @@ port (default 23001). Every other sentence passes through byte for byte.
 
 Wind-bearing sentences handled: MWV (apparent and true), VWR, VWT, MWD, MDA.
 
-Rule: a sentence is rejected when its speed differs from the current output
-for that sentence type by more than --jump knots (about 1 s apart).
+Rule: a RISE in speed is rejected when it exceeds --jump knots over the current
+output for that sentence type (about 1 s apart). A drop is never rejected --
+in real-world logs the fake readings this filter exists for are consistently
+spurious HIGH spikes, never fake lulls, and a real drop (a squall easing off)
+can legitimately happen fast; holding it back would only delay recognizing
+real calm air, for no safety benefit, since a low reading can't falsely
+trigger a wind-speed drag alarm the way a fake gust can.
   --mode ramp (default): the output moves --ramp-step knots per sentence toward
-      the new reading, so a real change is followed within seconds while a short
-      spike does little harm. A jump bigger than --hard-jump is held instead
+      the new reading, so a real rise is followed within seconds while a short
+      spike does little harm. A rise bigger than --hard-jump is held instead
       (the output does not move at all) because real wind does not do that.
-  --mode hold: the last accepted values are repeated.
-  --mode drop: rejected sentences are not forwarded.
-If a rejected reading persists, it is accepted after --hold-max seconds (higher)
-or --hold-down seconds (lower), so the filter can never stay locked out.
+  --mode hold: the last accepted value is repeated.
+  --mode drop: rejected (risen) sentences are not forwarded.
+If a rejected rise persists, it is accepted after --hold-max seconds, so the
+filter can never stay stuck high forever.
 
 Standard library only.
 """
@@ -77,13 +82,15 @@ def angle_diff(a, b):
 
 
 class WindFilter:
-    """mode 'hold': a rejected sentence repeats the last accepted wind values.
+    """Only a RISE in speed is ever filtered -- a drop always passes through
+    immediately, unconditionally (see module docstring for why).
+    mode 'hold': a rejected (risen) sentence repeats the last accepted value.
     mode 'ramp': the output moves ramp_step kn per sentence toward the new reading.
-    hard_jump (kn, 0=off): in ramp mode, a jump bigger than this is held, not ramped."""
+    hard_jump (kn, 0=off): in ramp mode, a rise bigger than this is held, not ramped."""
 
-    def __init__(self, jump_kn=12.0, hold_max=120.0, hold_down=10.0, mode="hold",
+    def __init__(self, jump_kn=12.0, hold_max=120.0, mode="hold",
                  base_dt=1.0, ramp_step=None, hard_jump=0.0):
-        self.jump, self.hold_max, self.hold_down = jump_kn, hold_max, hold_down
+        self.jump, self.hold_max = jump_kn, hold_max
         self.mode, self.base_dt = mode, base_dt
         self.ramp_step = ramp_step if ramp_step is not None else jump_kn / 2.0
         self.hard_jump = hard_jump
@@ -115,6 +122,17 @@ class WindFilter:
         # from short gaps only, so a long silence cannot loosen the limit for good
         if dt < 2.5 * s["cad"]:
             s["cad"] = max(0.2, 0.9 * s["cad"] + 0.1 * dt)
+        diff = raw - s["out"]
+
+        # A drop is never filtered -- see module docstring. Only a rise can
+        # ever reach the jump check below.
+        if diff <= 0:
+            s.update(out=raw, fields=fields, t_acc=now)
+            if self.streak:
+                self.events.append(("normal", "back to normal after %d rejected" % self.streak))
+            self.streak = 0
+            return line, False
+
         scale = min(max(dt / s["cad"], 1.0), 4.0)
         # scale exists to normalize the jump budget across sentence types with
         # different natural rhythms (MDA ~2 s vs ~1 s for the rest), not as
@@ -128,30 +146,25 @@ class WindFilter:
         limit = self.jump * scale
         if self.hard_jump:
             limit = min(limit, self.hard_jump)
-        diff = raw - s["out"]
-        accept = abs(diff) <= limit
-        if not accept:
-            hold_limit = self.hold_down if diff < 0 else self.hold_max
-            if now - s["t_acc"] > hold_limit:
-                self.resyncs += 1
-                self.events.append(("resync", "%s re-sync at %.1f kn" % (key, raw)))
-                accept = True
+        accept = diff <= limit
+        if not accept and now - s["t_acc"] > self.hold_max:
+            self.resyncs += 1
+            self.events.append(("resync", "%s re-sync at %.1f kn" % (key, raw)))
+            accept = True
         if accept:
             s.update(out=raw, fields=fields, t_acc=now)
             if self.streak:
                 self.events.append(("normal", "back to normal after %d rejected" % self.streak))
             self.streak = 0
             return line, False
-        # ---- rejected
+        # ---- rejected (always a rise, never a drop)
         self.streak += 1
         self.total_rejects += 1
         if self.streak == 1:
             self.events.append(("reject", "%s: %.1f kn vs output %.1f kn" % (key, raw, s["out"])))
-        ramp = (self.mode == "ramp"
-                and not (self.hard_jump and abs(diff) > self.hard_jump))
+        ramp = self.mode == "ramp" and not (self.hard_jump and diff > self.hard_jump)
         if ramp:
-            step = min(self.ramp_step, abs(diff))
-            s["out"] += step if diff > 0 else -step
+            s["out"] += min(self.ramp_step, diff)
         if self.mode == "drop":
             return None, True
         out = list(fields)
@@ -170,7 +183,7 @@ class WindFilter:
 class Proxy:
     def __init__(self, args):
         self.args = args
-        self.filter = WindFilter(args.jump, args.hold_max, args.hold_down, args.mode,
+        self.filter = WindFilter(args.jump, args.hold_max, args.mode,
                                  args.cadence, args.ramp_step, args.hard_jump)
         self.clients = set()
         self._last_log = -1e9
@@ -244,8 +257,8 @@ class Proxy:
         a = self.args
         server = await asyncio.start_server(self.on_client, a.bind, a.port)
         log.info("serving filtered NMEA on %s:%d (mode=%s jump=%.1f ramp-step=%.1f "
-                 "hard-jump=%.1f hold-max=%.0f hold-down=%.0f)", a.bind, a.port, a.mode,
-                 a.jump, self.filter.ramp_step, a.hard_jump, a.hold_max, a.hold_down)
+                 "hard-jump=%.1f hold-max=%.0f)", a.bind, a.port, a.mode,
+                 a.jump, self.filter.ramp_step, a.hard_jump, a.hold_max)
         async with server:
             await self.upstream()
 
@@ -264,11 +277,10 @@ def main():
     p.add_argument("--ramp-step", type=float, default=3.0,
                    help="ramp mode: knots per sentence the output moves toward a new reading")
     p.add_argument("--hard-jump", type=float, default=15.0,
-                   help="ramp mode: jumps bigger than this are held, not ramped (0 = off)")
+                   help="ramp mode: rises bigger than this are held, not ramped (0 = off)")
     p.add_argument("--hold-max", type=float, default=120.0,
-                   help="seconds before a persistent HIGH reading is accepted")
-    p.add_argument("--hold-down", type=float, default=10.0,
-                   help="seconds before a persistent LOW reading is accepted")
+                   help="seconds before a persistent HIGH reading is accepted "
+                        "(a drop is always accepted immediately, never held)")
     p.add_argument("--cadence", type=float, default=1.0,
                    help="starting guess for seconds between sentences of one type")
     p.add_argument("--stale", type=float, default=30.0,
